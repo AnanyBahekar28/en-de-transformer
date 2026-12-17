@@ -48,6 +48,7 @@ class Decoder(nn.Module):
         self.layers = nn.ModuleList([
             DecoderLayer(d_model, num_heads, d_ff, dropout) for _ in range(num_layers)
         ])
+        self.layer_norm = nn.LayerNorm(d_model)
 
     def forward(self, x, encoder_output, tgt_mask=None, src_mask=None):
         for layer in self.layers:
