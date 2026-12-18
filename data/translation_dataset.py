@@ -7,9 +7,6 @@ from tokenizers import Tokenizer
 
 class TranslationDataset(Dataset):
     def __init__(self, examples, en_tokenizer, de_tokenizer, max_length=128):
-        self.examples = examples
-        self.en_tokenizer = en_tokenizer
-        self.de_tokenizer = de_tokenizer
         self.max_length = max_length
 
         self.en_bos_id = en_tokenizer.token_to_id("[BOS]")
@@ -24,23 +21,29 @@ class TranslationDataset(Dataset):
         if max_length < 2:
             raise ValueError("max_length must be at least 2.")
 
+        # Pre-tokenize all pairs once here instead of on every __getitem__
+        # call, so each epoch does not redo the tokenization.
+        self.data = []
+        for row in examples:
+            pair = row["translation"]
+
+            en_ids = en_tokenizer.encode(pair["en"]).ids
+            de_ids = de_tokenizer.encode(pair["de"]).ids
+
+            # Reserve two positions for BOS and EOS.
+            en_ids = [self.en_bos_id] + en_ids[:self.max_length - 2] + [self.en_eos_id]
+            de_ids = [self.de_bos_id] + de_ids[:self.max_length - 2] + [self.de_eos_id]
+
+            self.data.append((
+                torch.tensor(en_ids, dtype=torch.long),
+                torch.tensor(de_ids, dtype=torch.long),
+            ))
+
     def __len__(self):
-        return len(self.examples)
+        return len(self.data)
 
     def __getitem__(self, index):
-        pair = self.examples[index]["translation"]
-
-        en_ids = self.en_tokenizer.encode(pair["en"]).ids
-        de_ids = self.de_tokenizer.encode(pair["de"]).ids
-
-        # Reserve two positions for BOS and EOS.
-        en_ids = [self.en_bos_id] + en_ids[:self.max_length - 2] + [self.en_eos_id]
-        de_ids = [self.de_bos_id] + de_ids[:self.max_length - 2] + [self.de_eos_id]
-
-        return (
-            torch.tensor(en_ids, dtype=torch.long),
-            torch.tensor(de_ids, dtype=torch.long),
-        )
+        return self.data[index]
 
 
 

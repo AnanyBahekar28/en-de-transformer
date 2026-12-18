@@ -44,8 +44,11 @@ def evaluate_loss(model, data_loader, criterion, device, src_pad_id, tgt_pad_id)
                 logits.reshape(-1, logits.size(-1)),
                 tgt_labels.reshape(-1),
             )
-            total_loss += loss.item() * tgt_labels.numel()
-            total_tokens += tgt_labels.numel()
+            # Weight by real (non-pad) target tokens so the reported loss is a
+            # true per-token mean.
+            num_tokens = (tgt_labels != tgt_pad_id).sum().item()
+            total_loss += loss.item() * num_tokens
+            total_tokens += num_tokens
 
     return total_loss / total_tokens
 
@@ -81,6 +84,7 @@ def main():
         collate_fn=collator,
         num_workers=2,
         pin_memory=True,
+        persistent_workers=True,
     )
 
     validation_dataset = TranslationDataset(
@@ -97,6 +101,7 @@ def main():
         collate_fn=collator,
         num_workers=2,
         pin_memory=True,
+        persistent_workers=True,
     )
 
     model = Transformer(
@@ -112,18 +117,24 @@ def main():
     print(f"Model parameters: {sum(p.numel() for p in model.parameters()):,}")
 
     criterion = nn.CrossEntropyLoss(ignore_index=tgt_pad_id, label_smoothing=0.1)
+    # Validation uses plain cross-entropy: label smoothing would put a constant
+    # floor under the val loss and make runs incomparable.
+    val_criterion = nn.CrossEntropyLoss(ignore_index=tgt_pad_id)
     optimizer = torch.optim.Adam(model.parameters(), lr=0.0003, betas=(0.9, 0.98), eps=1e-9)
 
-    # Learning rate scheduler: warmup + inverse sqrt decay (per paper)
-    warmup_steps = 4000
+    # Linear warmup to the peak lr, then inverse sqrt decay.
+    # (Multiplying lr=3e-4 by the paper's Noam shape function capped the
+    # effective lr at ~4.7e-6, which stalled training.)
+    warmup_steps = 1000
     def lr_lambda(step):
         step = max(step, 1)
-        return min(step ** -0.5, step * warmup_steps ** -1.5)
+        return min(step / warmup_steps, (warmup_steps / step) ** 0.5)
 
     scheduler = torch.optim.lr_scheduler.LambdaLR(optimizer, lr_lambda)
 
     total_epochs = 50
     global_step = 0
+    best_val_loss = float("inf")
 
     for epoch in range(total_epochs):
         model.train()
@@ -166,15 +177,16 @@ def main():
             optimizer.step()
             scheduler.step()
 
-            total_loss += loss.item() * tgt_labels.numel()
-            total_tokens += tgt_labels.numel()
+            num_tokens = (tgt_labels != tgt_pad_id).sum().item()
+            total_loss += loss.item() * num_tokens
+            total_tokens += num_tokens
             global_step += 1
 
         average_loss = total_loss / total_tokens
         validation_loss = evaluate_loss(
             model,
             validation_loader,
-            criterion,
+            val_criterion,
             device,
             src_pad_id,
             tgt_pad_id,
@@ -188,29 +200,22 @@ def main():
             f"lr: {current_lr:.6f}"
         )
 
-        # Save checkpoint every epoch
-        torch.save(
-            {
-                "epoch": epoch + 1,
-                "model_state_dict": model.state_dict(),
-                "optimizer_state_dict": optimizer.state_dict(),
-                "scheduler_state_dict": scheduler.state_dict(),
-                "global_step": global_step,
-            },
-            f"checkpoints/transformer_en_de_epoch{epoch+1}.pt",
-        )
-
-    # Save final model
-    torch.save(
-        {
-            "epoch": total_epochs,
+        checkpoint = {
+            "epoch": epoch + 1,
             "model_state_dict": model.state_dict(),
             "optimizer_state_dict": optimizer.state_dict(),
             "scheduler_state_dict": scheduler.state_dict(),
             "global_step": global_step,
-        },
-        "checkpoints/transformer_en_de_final.pt",
-    )
+            "train_loss": average_loss,
+            "val_loss": validation_loss,
+        }
+
+        # Overwrite "last" every epoch; only write "best" on val-loss improvement.
+        torch.save(checkpoint, "checkpoints/transformer_en_de_last.pt")
+        if validation_loss < best_val_loss:
+            best_val_loss = validation_loss
+            torch.save(checkpoint, "checkpoints/transformer_en_de_best.pt")
+            print(f"  new best validation loss: {validation_loss:.4f} (saved best checkpoint)")
 
 
 if __name__ == "__main__":

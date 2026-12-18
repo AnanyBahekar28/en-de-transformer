@@ -27,7 +27,7 @@ def main():
     ).to(device)
 
     checkpoint = torch.load(
-        "checkpoints/transformer_en_de_final.pt",
+        "checkpoints/transformer_en_de_best.pt",
         map_location=device,
     )
     model.load_state_dict(checkpoint["model_state_dict"])
